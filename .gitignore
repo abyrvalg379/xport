@@ -1,0 +1,59 @@
+# XPORT — что не публикуется
+
+__pycache__/
+*.pyc
+*.pyo
+
+# dev-скрипты и одноразовые пробы (локальная кухня)
+work/*.py
+!work/build_release_v097.py
+work/patch_*.py
+work/backup_*.py
+work/_bakefix2_expand_tmp/
+work/tools/
+work/_review/
+work/_probe/
+work/hda_dump/
+work/crowd_clips/
+
+# внутренние доки
+work/docs/H2B_NODE_*.md
+work/docs/COMPARE_*.md
+work/docs/package*.json
+work/docs/generate_manual_ru.js
+work/docs/*.bak
+README_HISTORY.md
+DEV_HISTORY_SUMMARY.md
+
+# артефакты и тяжёлые данные
+out/
+_archive/
+_handoff/
+original/
+studio/
+*.hdalc
+*.zip
+work/usd/
+work/geo/
+work/obj/
+work/*.png
+work/*.txt
+work/*.hip
+work/*.blend
+work/*.usd
+work/*.usda
+work/*.usdc
+work/*.fbx
+work/*.abc
+work/*.obj
+work/docs/node_modules/
+work/docs/render_v*/
+# локальные рабочие остатки
+work/_probe_bundle/
+work/backup/
+work/blender_addon_fork/
+work/husd/
+work/validator_portable
+work/test.blend1
+work/*.bak-*
+work/docs/legacy_Manual_RU.*
