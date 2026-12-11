@@ -656,70 +656,6 @@ class B2H_OT_export_selected(Operator):
                                 break
                             _hop = _hop.input(0)
 
-                    def _our_cgeo_paths():
-                        # cgeo только из нашего подграфа. Входы cgv бывают
-                        # ДВУХ видов (канон PDF): cgeo напрямую (схема A,
-                        # общий материал) или cm (схема B, свой материал на
-                        # вариант). Обрабатываем оба — иначе при схеме A
-                        # множество пустое и скоупинг не работает.
-                        _paths = set()
-                        if _our_cgv is not None:
-                            for _i in _our_cgv.inputs():
-                                if _i is None:
-                                    continue
-                                _tn = _i.type().name()
-                                if _tn == 'componentgeometry':
-                                    _paths.add(_i.path())      # схема A
-                                elif _tn == 'componentmaterial':  # схема B
-                                    _g = _i.input(0)
-                                    if (_g is not None
-                                            and _g.type().name()
-                                            == 'componentgeometry'):
-                                        _paths.add(_g.path())
-                        return _paths
-
-                    _our_cgeo_set = _our_cgeo_paths()
-
-                    def _find_cgeo(_variant):
-                        # 1) наш подграф; 2) adoption — любой cgeo по
-                        # geovariantname (ручное дерево юзера, 10.11.2026)
-                        def _scan(_only_ours):
-                            for _n in _stage_children():
-                                if _n.type().name() != 'componentgeometry':
-                                    continue
-                                if (_only_ours and _our_cgeo_set
-                                        and _n.path() not in _our_cgeo_set):
-                                    continue
-                                try:
-                                    if (_n.parm('geovariantname').eval()
-                                            == _variant):
-                                        return _n
-                                except Exception:
-                                    continue
-                            return None
-                        return ((_scan(True) if _our_cgeo_set else None)
-                                or _scan(False))
-
-                    def _cgv_consumers(_cgeo):
-                        # cgv, куда cgeo входит ГЕО-вариантом (схема ручного
-                        # дерева юзера: cgv принимает cgeo напрямую)
-                        _res = []
-                        try:
-                            _cp = _cgeo.path()
-                        except Exception:
-                            return _res
-                        for _n in _stage_children():
-                            if _n.type().name() != 'componentgeometryvariants':
-                                continue
-                            try:
-                                for _i in _n.inputs():
-                                    if _i is not None and _i.path() == _cp:
-                                        _res.append(_n)
-                                        break
-                            except Exception:
-                                continue
-                        return _res
-
                     # текстуры материалов per-ветка (для mtlx-шейдеров
                     # в b2h_materials): {label: [{'name': mat, 'files': {}}]}
                     _char_tex = {}
@@ -738,20 +674,6 @@ class B2H_OT_export_selected(Operator):
                     for _mesh in objects.get('MESH', []):
                         _char_tex[b2h_export.safe_houdini_name(
                             _mesh.name)] = _collect_mats([_mesh])
-
-                    # раскладка (п.10/21 — аккуратные веера, юзер сам задаёт
-                    # референс-раскладки): новые ветки — колонками ВЛЕВО от
-                    # существующих нод, в рядах существующих веток:
-                    #   cgeo в ряд cgeo (максимальный y среди componentgeometry),
-                    #   cm на 2 юита ниже, библ. материалов — левее всех.
-                    # layoutChildren НЕ зовём — ручную раскладку юзера
-                    # не трогаем (п.36).
-                    # (раскладка считается НИЖЕ по ЯКОРЮ — старые
-                    # _min_x/_base_x удалены: они дрейфовали на каждом
-                    # ре-экспорте, см. блок «ЯКОРЬ РАСКЛАДКИ»)
-
-                    _cms = []  # cm-ноды ЭТОГО экспорта (добавляются в cgv)
-                    _adopted_cgv = None  # cgv ручного дерева (geo-варианты)
 
                     # --- ЯКОРЬ РАСКЛАДКИ ---------------------------------
                     # Позиции cgeo выставляются ТОЛЬКО при создании, поэтому
@@ -828,8 +750,6 @@ class B2H_OT_export_selected(Operator):
                     _log_lines.append('mat scheme: %s (%d уникальных)'
                                       % ('A/shared' if _shared_mat else 'B/per-branch',
                                          len(_all_mat_names)))
-                    _branch_mats = []  # (label, cgeo, lib, bind_mat, specs)
-
                     # ── job-сборка: единственный путь (этап 5) ────────────
                     # Нода h2b::exporter::2.0 (action build) строит каркас
                     # cgeo/cgv/cout, внутренности cgeo (пейлоад, юниты,
