@@ -830,76 +830,61 @@ class B2H_OT_export_selected(Operator):
                                          len(_all_mat_names)))
                     _branch_mats = []  # (label, cgeo, lib, bind_mat, specs)
 
-                    # ── job-сборка каркаса (этап 1 миграции) ──────────────
-                    # Feature-flag: каркас cgeo/cgv/cout собирает нода
-                    # h2b::exporter::2.0 (action build) вместо этого блока.
-                    # Внутренности cgeo (пейлоад, юниты, reduce) и материалы
-                    # по-прежнему строит аддон ниже — нода только каркас.
-                    # По умолчанию выключено; любая ошибка/не-ok = откат на
-                    # старую сборку (логируется в b2h_log).
+                    # ── job-сборка: единственный путь (этап 5) ────────────
+                    # Нода h2b::exporter::2.0 (action build) строит каркас
+                    # cgeo/cgv/cout, внутренности cgeo (пейлоад, юниты,
+                    # reduce, выходы), KineFX-цепь, материалы A/B и раскладку.
+                    # Аддонный дубль удалён: ошибка задания — явная ошибка
+                    # экспорта, а не тихий откат на устаревшую сборку.
                     _job_st = None
-                    if (env.get('use_job_build')
-                            if 'use_job_build' in env
-                            else getattr(context.scene.bridge,
-                                         'use_job_build', False)):
-                        # Нода обновляет и существующие cgeo (внутренности
-                        # идемпотентны), поэтому передаём все ветки, а не
-                        # только отсутствующие: сборка графа всё больше
-                        # уезжает из аддона в ноду.
-                        _targets = [lb for lb, _pl in _branches]
-                        if _targets:
-                            # Ноде передаём и пейлоад: она собирает внутренности
-                            # cgeo (File/usdimport + юниты + reduce) сама.
-                            _pay = {}
-                            for _lb, _pl in _branches:
-                                _abs = _pl
-                                if _abs.startswith('$HIP'):
-                                    _rel = _abs[5:].lstrip('/\\')
-                                    _abs = os.path.join(_hip_dir, _rel)
-                                _pay[_lb] = _abs
-                            # Материалы: нода собирает схему A (общая library
-                            # + cm) или B (своя library и cm на ветку) по
-                            # именам веток; текстуры и mtlx докручивает аддон ниже.
-                            _mats = []
-                            _mats_by = {}
-                            _seen = set()
-                            for _lb, _pl in _branches:
-                                _ln = []
-                                for _sp in (_char_tex.get(_lb)
-                                            or [{'name': _lb + '_mat'}]):
-                                    _mn = _sp.get('name')
-                                    if _mn and _mn not in _ln:
-                                        _ln.append(_mn)
-                                    if _mn and _mn not in _seen:
-                                        _seen.add(_mn)
-                                        _mats.append({'name': _mn})
-                                _mats_by[_lb] = _ln
-                            try:
-                                _job_p = bridge_job.write_job(
-                                    env.get('job_base') or _hip_dir, 'build',
-                                    pointer=False,
-                                    objects=[{'name': lb, 'sop': '',
-                                              'payload': _pay.get(lb, ''),
-                                              'mats': _mats_by.get(lb) or []}
-                                             for lb in _targets],
-                                    materials=_mats,
-                                    options={'rootprim': '/characters'})
-                                _job_st = bridge_job.run(connection, _job_p,
-                                                         timeout=120.0)
-                                if _job_st and _job_st.get('ok'):
-                                    _log_lines.append(
-                                        'job build: каркас нодой (%d)'
-                                        % len(_targets))
-                                else:
-                                    _log_lines.append(
-                                        'job build: откат на аддон %s'
-                                        % ((_job_st or {}).get('errors'),))
-                            except Exception as _je:
-                                    _log_lines.append(
-                                        'job build: откат на аддон (%s)' % _je)
-                    # Нода собрала граф и внутренности cgeo (включая KineFX-
-                    # цепь) — дублирующую сборку аддон пропускает.
-                    _node_ok = bool(_job_st and _job_st.get('ok'))
+                    _targets = [lb for lb, _pl in _branches]
+                    if _targets:
+                        # Ноде передаём и пейлоад: она собирает внутренности
+                        # cgeo (File/usdimport + юниты + reduce) сама.
+                        _pay = {}
+                        for _lb, _pl in _branches:
+                            _abs = _pl
+                            if _abs.startswith('$HIP'):
+                                _rel = _abs[5:].lstrip('/\\')
+                                _abs = os.path.join(_hip_dir, _rel)
+                            _pay[_lb] = _abs
+                        # Материалы: имена по веткам — нода строит схему A
+                        # (общая library + cm) или B (своя library и cm на
+                        # ветку); текстуры докручивает аддон ниже.
+                        _mats = []
+                        _mats_by = {}
+                        _seen = set()
+                        for _lb, _pl in _branches:
+                            _ln = []
+                            for _sp in (_char_tex.get(_lb)
+                                        or [{'name': _lb + '_mat'}]):
+                                _mn = _sp.get('name')
+                                if _mn and _mn not in _ln:
+                                    _ln.append(_mn)
+                                if _mn and _mn not in _seen:
+                                    _seen.add(_mn)
+                                    _mats.append({'name': _mn})
+                            _mats_by[_lb] = _ln
+                        try:
+                            _job_p = bridge_job.write_job(
+                                env.get('job_base') or _hip_dir, 'build',
+                                pointer=False,
+                                objects=[{'name': lb, 'sop': '',
+                                          'payload': _pay.get(lb, ''),
+                                          'mats': _mats_by.get(lb) or []}
+                                         for lb in _targets],
+                                materials=_mats,
+                                options={'rootprim': '/characters'})
+                            _job_st = bridge_job.run(connection, _job_p,
+                                                     timeout=120.0)
+                        except Exception as _je:
+                            raise RuntimeError('job build: %s' % _je)
+                        if not (_job_st and _job_st.get('ok')):
+                            raise RuntimeError(
+                                'job build: %s'
+                                % ((_job_st or {}).get('errors'),))
+                        _log_lines.append('job build: каркас нодой (%d)'
+                                          % len(_targets))
 
                     for _label, _payload in _branches:
                         _mat = _label + '_mat'
@@ -967,10 +952,6 @@ class B2H_OT_export_selected(Operator):
                         # Внутренности cgeo (File/usdimport, юниты, reduce,
                         # выходы default/proxy/simproxy) и KineFX-цепь
                         # строит нода в action build — аддон их не дублирует.
-                        if not _node_ok:
-                            _log_lines.append(
-                                'cgeo %s: нода не собрала внутренности '
-                                '(см. job build)' % _label)
                         # --- материалы: ИНДИВИДУАЛЬНАЯ materiallibrary
                         # per-ветку (запрос юзера 2026-11-08: «ноду
                         # material library можно сделать индивидуальной для
