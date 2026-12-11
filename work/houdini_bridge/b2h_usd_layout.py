@@ -406,6 +406,93 @@ def make_usdz(root):
     return out
 
 
+def _addon_version():
+    """Версия аддона из bl_info (файл __init__.py рядом с этим модулем)."""
+    import ast
+    init = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        '__init__.py')
+    try:
+        with open(init, encoding='utf-8') as fh:
+            tree = ast.parse(fh.read())
+        for node in tree.body:
+            if (isinstance(node, ast.Assign)
+                    and getattr(node.targets[0], 'id', '') == 'bl_info'):
+                for key, val in zip(node.value.keys, node.value.values):
+                    if getattr(key, 'value', '') == 'version' and isinstance(val, ast.Tuple):
+                        return '.'.join(str(getattr(e, 'value', ''))
+                                        for e in val.elts)
+    except Exception:
+        pass
+    return ''
+
+
+def _stage_check(root):
+    """P0: defaultPrim, метрики стадии и ComplianceChecker (pxr).
+    Возвращает (problems, warnings); проверки usdchecker — предупреждения."""
+    problems, warnings = [], []
+    try:
+        from pxr import Usd, UsdGeom
+    except Exception as exc:
+        return [], ['stage check skipped: %s' % exc]
+    try:
+        stage = Usd.Stage.Open(root)
+    except Exception as exc:
+        return ['stage: open failed: %s' % exc], []
+    if stage is None:
+        return ['stage: open failed'], []
+    if not stage.GetDefaultPrim():
+        problems.append('stage: defaultPrim missing')
+    try:
+        up = UsdGeom.GetStageUpAxis(stage)
+        if up not in ('Y', 'Z'):
+            problems.append('stage: upAxis=%r' % up)
+        mpu = UsdGeom.GetStageMetersPerUnit(stage)
+        if not mpu or mpu <= 0:
+            problems.append('stage: metersPerUnit=%r' % mpu)
+    except Exception as exc:
+        warnings.append('stage metrics: %s' % exc)
+    try:
+        from pxr import UsdUtils
+        checker = UsdUtils.ComplianceChecker(stage)
+        for err in list(checker.GetErrors())[:8]:
+            warnings.append('usdchecker: %s' % err)
+        for warn in list(checker.GetWarnings())[:5]:
+            warnings.append('usdchecker warn: %s' % warn)
+    except Exception as exc:
+        warnings.append('ComplianceChecker skipped: %s' % exc)
+    return problems, warnings
+
+
+def _author_meta(root, warnings):
+    """P1: customLayerData xport + assetInfo name/version на defaultPrim."""
+    try:
+        import datetime
+        from pxr import Usd
+        stage = Usd.Stage.Open(root)
+        layer = stage.GetRootLayer()
+        meta = dict(layer.customLayerData or {})
+        entry = dict(meta.get('xport') or {})
+        entry.update({
+            'exporter': 'XPORT',
+            'format': 1,
+            'addon_version': _addon_version(),
+            'exported_at': datetime.datetime.now(datetime.timezone.utc)
+            .replace(microsecond=0).isoformat(),
+        })
+        meta['xport'] = entry
+        layer.customLayerData = meta
+        default_prim = stage.GetDefaultPrim()
+        if default_prim:
+            info = dict(default_prim.GetAssetInfo() or {})
+            info.setdefault('name', default_prim.GetName())
+            version = _addon_version()
+            if version:
+                info.setdefault('version', version)
+            default_prim.SetAssetInfo(info)
+        layer.Save()
+    except Exception as exc:
+        warnings.append('metadata: %s' % exc)
+
 def postpack(root, want_usdc=False, want_usdz=False):
     """Точка входа hython-сабпроцесса (после fix/layout): thumbnail-fix,
     гард самодостаточности, опциональные форматы пакета. Печатает
@@ -423,7 +510,13 @@ def postpack(root, want_usdc=False, want_usdz=False):
         ok, probs, warns, (n_attrs, n_tiles) = verify(root)
         problems.extend(probs)
         warnings.extend(warns)
+        sp, sw = _stage_check(root)
+        problems.extend(sp)
+        warnings.extend(sw)
+        if sp:
+            ok = False
         if ok:
+            _author_meta(root, warnings)
             if want_usdc:
                 nv = _variant_max(root)
                 if nv > 1:
