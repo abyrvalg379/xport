@@ -858,22 +858,29 @@ class B2H_OT_export_selected(Operator):
                                     _abs = os.path.join(_hip_dir, _rel)
                                 _pay[_lb] = _abs
                             # Материалы: нода собирает схему A (общая library
-                            # + cm), текстуры и mtlx докручивает аддон ниже.
+                            # + cm) или B (своя library и cm на ветку) по
+                            # именам веток; текстуры и mtlx докручивает аддон ниже.
                             _mats = []
+                            _mats_by = {}
                             _seen = set()
                             for _lb, _pl in _branches:
+                                _ln = []
                                 for _sp in (_char_tex.get(_lb)
                                             or [{'name': _lb + '_mat'}]):
                                     _mn = _sp.get('name')
+                                    if _mn and _mn not in _ln:
+                                        _ln.append(_mn)
                                     if _mn and _mn not in _seen:
                                         _seen.add(_mn)
                                         _mats.append({'name': _mn})
+                                _mats_by[_lb] = _ln
                             try:
                                 _job_p = bridge_job.write_job(
                                     env.get('job_base') or _hip_dir, 'build',
                                     pointer=False,
                                     objects=[{'name': lb, 'sop': '',
-                                              'payload': _pay.get(lb, '')}
+                                              'payload': _pay.get(lb, ''),
+                                              'mats': _mats_by.get(lb) or []}
                                              for lb in _targets],
                                     materials=_mats,
                                     options={'rootprim': '/characters'})

@@ -267,6 +267,51 @@ def main():
                            os.path.isfile(bake),
                            disp is not None)))
 
+    matb_job = {"action": "build",
+                "objects": [{"name": "sb_a", "sop": "",
+                             "mats": ["book_mat"]},
+                            {"name": "sb_b", "sop": "",
+                             "mats": ["crate_mat"]}],
+                "materials": [{"name": "book_mat"}, {"name": "crate_mat"}],
+                "options": {"rootprim": "/characters"}}
+    folder = os.path.join(tmp, "materials_b")
+    os.makedirs(folder, exist_ok=True)
+    path, status_path = write_job(folder, dict(matb_job))
+    status10 = run_job_file(node, path, status_path)
+    lib_a = stage.node("b2h_mat_sb_a")
+    lib_b = stage.node("b2h_mat_sb_b")
+    cm_a = stage.node("sb_a_cm")
+    cm_b = stage.node("sb_b_cm")
+    cout_b = stage.node("characters")
+    cgv_b = hou.node((status10 or {}).get("outputs", {}).get("cgv", ""))
+    heads = [i for i in (cgv_b.inputs() if cgv_b else []) if i]
+    ok_matb = bool(
+        status10 and status10.get("ok")
+        and (status10.get("outputs") or {}).get("materials") == "B"
+        and lib_a is not None and lib_a.node("book_mat") is not None
+        and lib_b is not None and lib_b.node("crate_mat") is not None
+        and cm_a is not None and cm_b is not None
+        and cm_a.input(1) is not None
+        and cm_a.input(1).path() == lib_a.path()
+        and cm_b.input(1) is not None
+        and cm_b.input(1).path() == lib_b.path()
+        and any(h.path() == cm_a.path() for h in heads)
+        and any(h.path() == cm_b.path() for h in heads)
+        and cout_b is not None and cout_b.input(0) is not None
+        and cout_b.input(0).path() == cgv_b.path())
+    check("10. build: схема материалов B (library и cm на ветку)",
+          ok_matb,
+          str(status10 and (status10.get("errors"),
+                            status10.get("outputs", {}).get("materials"),
+                            [h.name() for h in heads])))
+
+    path, status_path = write_job(folder, dict(matb_job))
+    status11 = run_job_file(node, path, status_path)
+    check("11. схема B повторно: без дублей",
+          status11 and status11.get("ok") and status11.get("created") == 0,
+          str(status11 and (status11.get("created"),
+                            status11.get("errors"))))
+
     passed = len([r for r in results if r[1]])
     print("\n%d/%d passed" % (passed, len(results)))
     cleanup()
