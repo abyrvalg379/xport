@@ -505,6 +505,52 @@ def _write_report(root, problems, warnings):
     except Exception as exc:
         warnings.append('check report: %s' % exc)
 
+def _author_previews(root, warnings):
+    """P3: previews из файла-превью рядом с ассетом (если он есть)."""
+    try:
+        from pxr import Usd, Sdf
+        base = os.path.splitext(os.path.basename(root))[0]
+        for cand in ('preview.png', base + '.png', base + '.jpg'):
+            if os.path.isfile(os.path.join(os.path.dirname(root), cand)):
+                stage = Usd.Stage.Open(root)
+                dp = stage.GetDefaultPrim()
+                if not dp:
+                    return
+                info = dict(dp.GetAssetInfo() or {})
+                prev = dict(info.get('previews') or {})
+                prev.setdefault('default', Sdf.AssetPath('./' + cand))
+                info['previews'] = prev
+                dp.SetAssetInfo(info)
+                stage.GetRootLayer().Save()
+                return
+    except Exception as exc:
+        warnings.append('previews: %s' % exc)
+
+
+def _author_time_range(root, warnings):
+    """P3: start/end стадии по time samples, если они не заданы."""
+    try:
+        from pxr import Usd
+        stage = Usd.Stage.Open(root)
+        if stage.GetStartTimeCode() or stage.GetEndTimeCode():
+            return
+        lo, hi = None, None
+        for prim in stage.Traverse():
+            if prim.GetTypeName() != 'Mesh':
+                continue
+            attr = prim.GetAttribute('points')
+            ts = attr.GetTimeSamples() if attr else []
+            if not ts:
+                continue
+            lo = min(ts) if lo is None else min(lo, min(ts))
+            hi = max(ts) if hi is None else max(hi, max(ts))
+        if lo is not None and hi is not None and hi > lo:
+            stage.SetStartTimeCode(lo)
+            stage.SetEndTimeCode(hi)
+            stage.GetRootLayer().Save()
+    except Exception as exc:
+        warnings.append('time range: %s' % exc)
+
 def postpack(root, want_usdc=False, want_usdz=False):
     """Точка входа hython-сабпроцесса (после fix/layout): thumbnail-fix,
     гард самодостаточности, опциональные форматы пакета. Печатает
@@ -529,6 +575,8 @@ def postpack(root, want_usdc=False, want_usdz=False):
             ok = False
         if ok:
             _author_meta(root, warnings)
+            _author_previews(root, warnings)
+            _author_time_range(root, warnings)
             if want_usdc:
                 nv = _variant_max(root)
                 if nv > 1:
