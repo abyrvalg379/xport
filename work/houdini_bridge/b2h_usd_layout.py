@@ -493,6 +493,18 @@ def _author_meta(root, warnings):
     except Exception as exc:
         warnings.append('metadata: %s' % exc)
 
+def _write_report(root, problems, warnings):
+    """P0: сайдкар <asset>.check.json с итогом проверки стадии."""
+    import json
+    try:
+        out = os.path.splitext(root)[0] + '.check.json'
+        data = {'ok': not problems, 'problems': list(problems),
+                'warnings': list(warnings)[:50]}
+        with open(out, 'w', encoding='utf-8') as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=1)
+    except Exception as exc:
+        warnings.append('check report: %s' % exc)
+
 def postpack(root, want_usdc=False, want_usdz=False):
     """Точка входа hython-сабпроцесса (после fix/layout): thumbnail-fix,
     гард самодостаточности, опциональные форматы пакета. Печатает
@@ -534,6 +546,7 @@ def postpack(root, want_usdc=False, want_usdz=False):
                     extras.append(make_usdz(root))
                 except Exception as e:
                     problems.append('usdz failed: %s' % e)
+        _write_report(root, problems, warnings)
         print('POSTPACK_OK %s' % ('1' if not problems else '0'))
         print('POSTPACK_UDIM %d %d' % (n_attrs, n_tiles))
         for p in problems:
