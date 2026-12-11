@@ -144,11 +144,15 @@ def main():
 
     path, status_path = write_job(folder, dict(build_job))
     status2 = run_job_file(node, path, status_path)
+    # identity у hou.Node не стабильна: повторная проводка не должна
+    # дописывать входы cgv (грабля v0.9.8, поймана живой приёмкой 11.12)
     check("2. build повторно: без дублей",
           status2 and status2.get("ok") and status2.get("created") == 0
           and len([c for c in stage.children()
-                   if c.type().name() == "componentgeometry"]) == 2,
-          str(status2 and (status2.get("created"), status2.get("errors"))))
+                   if c.type().name() == "componentgeometry"]) == 2
+          and len([i for i in cgv.inputs() if i]) == 2,
+          str(status2 and (status2.get("created"), status2.get("errors"),
+                           len([i for i in cgv.inputs() if i]))))
 
     bare = {"action": "build",
             "objects": [{"name": "body", "sop": "/obj/" + SRC_A}]}
