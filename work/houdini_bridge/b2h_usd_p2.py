@@ -17,11 +17,27 @@
    детьми или authored-свойствами (кроме ``xformOp*``) пропускается:
    внутри инстанса оверрайды не композируются.
 
+3. ``author_lod_variants`` — второй вариант-сет ``lod`` (render/proxy/sim)
+   на defaultPrim поверх payload. ``render`` — пустой override и выбор по
+   умолчанию (композ не меняется); ``proxy``/``sim`` — оверрайд purpose
+   между существующими ветками (render↔proxy, render↔simproxy): активной
+   становится редуцированная или сим-ветка, новые меши не создаются,
+   purpose-ветки payload не трогаются. Выбор варианта — вручную
+   (variantSelection, в т.ч. на референс-приме в сцене).
+
 Запуск вручную:
-    hython work/houdini_bridge/b2h_usd_p2.py <asset.usda> [--instancing]
+    hython work/houdini_bridge/b2h_usd_p2.py <asset.usda>
+        [--instancing] [--lod]
 """
 import os
 import sys
+
+LOD_VARIANTS = ('render', 'proxy', 'sim')
+# вариант → {ветка относительно defaultPrim: её purpose в этом варианте}
+LOD_PURPOSE_SWAPS = {
+    'proxy': {'geo/render': 'proxy', 'geo/proxy': 'render'},
+    'sim': {'geo/render': 'guide', 'simproxy': 'render'},
+}
 
 
 def _binding_scope(stage):
@@ -198,6 +214,102 @@ def _first_reference(prim):
     return None
 
 
+def author_lod_variants(stage_path, warnings=None):
+    """Variant set lod (render/proxy/sim) на defaultPrim поверх payload.
+
+    1 — слой изменён, 0 — уже было (или lod авторен кем-то ещё — не трогаем).
+    """
+    from pxr import Usd, UsdGeom
+
+    warnings = warnings if warnings is not None else []
+    stage = Usd.Stage.Open(stage_path)
+    if stage is None:
+        warnings.append('lod: не открыть %s' % stage_path)
+        return 0
+    prim = stage.GetDefaultPrim()
+    if prim is None:
+        warnings.append('lod: нет defaultPrim')
+        return 0
+    vsets = prim.GetVariantSets()
+    if vsets.HasVariantSet('lod'):
+        names = list(vsets.GetVariantSet('lod').GetVariantNames())
+        sel = vsets.GetVariantSelection('lod')
+        if names == list(LOD_VARIANTS) and sel == 'render':
+            return 0
+        warnings.append('lod: чужой вариант-сет (%s, sel=%s), не трогаю'
+                        % (names, sel))
+        return 0
+
+    vset = vsets.AddVariantSet('lod')
+    for name in LOD_VARIANTS:
+        vset.AddVariant(name)
+    vset.SetVariantSelection('render')
+    for name, swaps in LOD_PURPOSE_SWAPS.items():
+        # GetVariantEditContext редактирует ТЕКУЩИЙ выбор — переключаемся
+        vset.SetVariantSelection(name)
+        with vset.GetVariantEditContext():
+            for rel, purpose in swaps.items():
+                sub = stage.GetPrimAtPath(prim.GetPath().AppendPath(rel))
+                if not sub:
+                    warnings.append('lod: нет ветки %s' % rel)
+                    continue
+                UsdGeom.Imageable(sub).GetPurposeAttr().Set(purpose)
+    vset.SetVariantSelection('render')
+    stage.GetRootLayer().Save()
+    return 1
+
+
+def check_lod_variants(stage_path):
+    """Проверки variant set lod по композу purpose каждого варианта.
+
+    Ожидание строится от baseline (lod=render): proxy и sim меняют ветки
+    местами относительно него. Файл не изменяет.
+    Возвращает (problems, notes)."""
+    from pxr import Usd, UsdGeom
+
+    problems, notes = [], []
+    stage = Usd.Stage.Open(stage_path)
+    prim = stage.GetDefaultPrim()
+    if prim is None:
+        return ['lod: нет defaultPrim'], notes
+    vsets = prim.GetVariantSets()
+    if not vsets.HasVariantSet('lod'):
+        return ['lod: вариант-сет не найден'], notes
+    names = sorted(vsets.GetVariantSet('lod').GetVariantNames())
+    if names != sorted(LOD_VARIANTS):
+        problems.append('lod: варианты %s' % names)
+    if vsets.GetVariantSelection('lod') != 'render':
+        problems.append('lod: выбор по умолчанию %r, не render'
+                        % vsets.GetVariantSelection('lod'))
+
+    def purposes():
+        out = {}
+        for rel in ('geo/render', 'geo/proxy', 'simproxy'):
+            sub = stage.GetPrimAtPath(prim.GetPath().AppendPath(rel))
+            out[rel] = (UsdGeom.Imageable(sub).ComputePurpose()
+                        if sub else None)
+        return out
+
+    vsets.SetSelection('lod', 'render')
+    base = purposes()
+    notes.append('lod=render (baseline): %s' % base)
+    swaps = {'proxy': {'geo/render': 'geo/proxy', 'geo/proxy': 'geo/render',
+                       'simproxy': 'simproxy'},
+             'sim': {'geo/render': 'simproxy', 'simproxy': 'geo/render',
+                     'geo/proxy': 'geo/proxy'}}
+    for name, expect in swaps.items():
+        vsets.SetSelection('lod', name)
+        got = purposes()
+        notes.append('lod=%s: %s' % (name, got))
+        for dst, src in expect.items():
+            if base[src] is None:
+                continue
+            if got[dst] != base[src]:
+                problems.append('lod=%s: %s purpose=%s, ждали %s (baseline %s)'
+                                % (name, dst, got[dst], base[src], src))
+    return problems, notes
+
+
 def postpack_hook(path, warnings=None):
     """Вызов из postpack: коллекционная привязка ассета или инстансинг сцены."""
     warnings = warnings if warnings is not None else []
@@ -221,4 +333,7 @@ if __name__ == '__main__':
     print('problems/notes:', check_binding_strength(target))
     if '--instancing' in sys.argv:
         print('instances:', author_instancing(target, warnings=warns))
+    if '--lod' in sys.argv:
+        print('lod changed:', author_lod_variants(target, warnings=warns))
+        print('lod problems/notes:', check_lod_variants(target))
     print('warnings:', warns)

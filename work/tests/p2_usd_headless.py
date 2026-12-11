@@ -14,6 +14,16 @@
   5. После удаления прямого material:binding материал всё ещё резолвится
      у меша через коллекцию — это и есть проверка работоспособности.
   6. author_instancing ставит instanceable=True на повторные референсы.
+
+P2.3 (variant set lod поверх payload):
+  10. author_lod_variants авторит вариант-сет lod (render/proxy/sim),
+      выбор по умолчанию render; композ при render не меняется.
+  12. lod=proxy: ветки geo/render и geo/proxy меняются purpose местами.
+  13. Материал резолвится на активном (редуцированном) меше.
+  14. Активный в lod=proxy меш редуцирован (точек меньше полного).
+  15. lod=sim: render -> guide, simproxy -> render.
+  16. Повторный прогон идемпотентен.
+  17. Выбор lod на референс-приме в сцене композится через референс.
 """
 import os
 import shutil
@@ -25,7 +35,7 @@ try:
 except ImportError:
     sys.exit("Это hython: запускай hython work/tests/p2_usd_headless.py, не py")
 
-from pxr import Usd, UsdShade  # noqa: E402
+from pxr import Usd, UsdGeom, UsdShade  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'houdini_bridge'))
@@ -161,6 +171,76 @@ def main():
           not flags.get('hero'), str(flags.get('hero')))
     made2 = p2.author_instancing(scene, warnings=[])
     check("9. повторный instancing идемпотентен", made2 == 0, str(made2))
+
+    # --- P2.3: variant set lod поверх payload ---
+    changed_lod = p2.author_lod_variants(root, warnings=warns)
+    stage = Usd.Stage.Open(root)
+    prim = stage.GetDefaultPrim()
+    vsets = prim.GetVariantSets()
+    has = (vsets.HasVariantSet('lod')
+           and sorted(vsets.GetVariantSet('lod').GetVariantNames())
+           == ['proxy', 'render', 'sim'])
+    check("10. вариант-сет lod авторизован (render/proxy/sim, выбор render)",
+          changed_lod == 1 and has
+          and vsets.GetVariantSelection('lod') == 'render',
+          str((changed_lod, has, warns)))
+
+    def lod_purposes(name):
+        vsets.SetSelection('lod', name)
+        out = {}
+        for rel in ('geo/render', 'geo/proxy', 'simproxy'):
+            sub = stage.GetPrimAtPath('/characters/' + rel)
+            out[rel] = (UsdGeom.Imageable(sub).ComputePurpose()
+                        if sub else None)
+        return out
+
+    base = lod_purposes('render')
+    check("11. lod=render не меняет композ (render/proxy/guide на местах)",
+          base == {'geo/render': 'render', 'geo/proxy': 'proxy',
+                   'simproxy': 'guide'}, str(base))
+    pr_proxy = lod_purposes('proxy')
+    check("12. lod=proxy: render<->proxy меняются purpose местами",
+          pr_proxy['geo/render'] == 'proxy' and pr_proxy['geo/proxy'] == 'render'
+          and pr_proxy['simproxy'] == 'guide', str(pr_proxy))
+
+    mesh = stage.GetPrimAtPath('/characters/geo/proxy/bomjvalera_01')
+    bound = UsdShade.MaterialBindingAPI(mesh).ComputeBoundMaterial()[0]
+    check("13. lod=proxy: материал резолвится на активном меше",
+          bound is not None
+          and str(bound.GetPath()) == '/characters/mtl/bomjvalera_mat',
+          str(bound.GetPath() if bound else None))
+    full = stage.GetPrimAtPath('/characters/geo/render/bomjvalera_01')
+    # анимированные меши без default-сэмпла: Get() без времени = None
+    def npts(prim):
+        attr = prim.GetAttribute('points')
+        ts = attr.GetTimeSamples()
+        return len(attr.Get(ts[0])) if ts else 0
+    n_full, n_red = npts(full), npts(mesh)
+    check("14. активный в lod=proxy меш редуцирован (точек меньше)",
+          0 < n_red < n_full, "%d vs %d" % (n_red, n_full))
+
+    pr_sim = lod_purposes('sim')
+    check("15. lod=sim: render->guide, simproxy->render",
+          pr_sim['geo/render'] == 'guide' and pr_sim['simproxy'] == 'render'
+          and pr_sim['geo/proxy'] == 'proxy', str(pr_sim))
+    # слой в процессе общий для всех стадий — возвращаем файловое состояние
+    vsets.SetSelection('lod', 'render')
+
+    changed_lod2 = p2.author_lod_variants(root, warnings=[])
+    check("16. повторный lod идемпотентен", changed_lod2 == 0, str(changed_lod2))
+    problems, notes = p2.check_lod_variants(root)
+    check("17. check_lod_variants чист", not problems, str((problems, notes)))
+
+    scene2 = os.path.join(tmp, 'crowd_lod.usda')
+    with open(scene2, 'w', encoding='utf-8') as fh:
+        fh.write(SCENE)
+    st4 = Usd.Stage.Open(scene2)
+    ref = st4.GetPrimAtPath('/crowd/man_01')
+    ref.GetVariantSets().SetSelection('lod', 'proxy')
+    pur = UsdGeom.Imageable(
+        st4.GetPrimAtPath('/crowd/man_01/geo/render')).ComputePurpose()
+    check("18. выбор lod=proxy на референсе композится через референс",
+          pur == 'proxy', str(pur))
 
     passed = len([r for r in results if r[1]])
     print("\n%d/%d passed" % (passed, len(results)))
