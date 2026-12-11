@@ -886,580 +886,169 @@ class B2H_OT_export_selected(Operator):
                         _log_lines.append('job build: каркас нодой (%d)'
                                           % len(_targets))
 
-                    for _label, _payload in _branches:
-                        _mat = _label + '_mat'
-
-                        # --- cgeo: reuse по geovariantname, иначе создать ---
-                        _cgeo = _find_cgeo(_label)
-                        _fresh_cgeo = _cgeo is None
-                        if _cgeo is None:
-                            _cgeo = _stage.createNode('componentgeometry',
-                                                      _label)
-                            for _pn, _pv in (('sourceinput', 0),
-                                             ('geovariantname', _label),
-                                             ('bindmaterials', 'nobind'),
-                                             ('topologyhandling', 'animated'),
-                                             ('authortimesamples', 'auto'),
-                                             ('enforcemodelkind', 1),
-                                             ('attribs', '* ^__* ^usd*')):
-                                try:
-                                    _cgeo.parm(_pn).set(_pv)
-                                except Exception:
-                                    pass
-                        else:
-                            # adoption: если cgeo входит в чужой cgeo-
-                            # вариант (ручное дерево) — запомнить его cgv
-                            for _cg in _cgv_consumers(_cgeo):
-                                _adopted_cgv = _cg
-                                break
-                        # свежая ветка при adoption → новый geo-вариант
-                        # в cgv ручного дерева (общий материал достанется
-                        # автоматом: его cm биндит /ASSET/geo)
-                        if _fresh_cgeo and _adopted_cgv is not None:
-                            try:
-                                _ni = len([i for i in _adopted_cgv.inputs()
-                                           if i])
-                                _adopted_cgv.setInput(_ni, _cgeo)
-                                _log_lines.append(
-                                    'branch %s: +вариант в %s'
-                                    % (_label, _adopted_cgv.name()))
-                            except Exception as _e:
-                                _log_lines.append(
-                                    'branch %s: не подключился к %s (%s)'
-                                    % (_label, _adopted_cgv.name(), _e))
-                        # compat (0.6.1): authortimesamples + topologyhandling
-                        # — на КАЖДЫЙ экспорт (раньше ставились только при
-                        # создании → старые cgeo не мигрировали).
-                        #  * 'auto': тайм-сэмплы при сохранении; для статики
-                        #    даёт тот же результат (0 сэмплов).
-                        #  * 'animated': proxy/simproxy переконструируются
-                        #    polyreduce на КАЖДОМ кадре → топология ПЛАВАЕТ
-                        #    (счёт точек 4647…4666), а 'static' писал
-                        #    faceVertexCounts одним дефолтом → индексы не
-                        #    бились с points = битый proxy в ассете.
-                        #  * УРОК 14.11.2026: 'static' означает «сварить
-                        #    SOP ОДИН раз» — в стейдже один сэмпл точек,
-                        #    персонаж заморожен в бинд-позе (проверено
-                        #    live: render-прим points samples=1 на кадре
-                        #    кука). Рычага «топология один раз, точки
-                        #    едут» на cgeo НЕТ (menu: animated/static/none).
-                        #    Всегда 'animated'.
+                    # ── доводка после job: текстуры и путь биндинга ──────
+                    # Нода собрала cgeo/cgv/cout, библиотеки материалов и cm,
+                    # разложила граф. Аддон добивает только то, чего нет в
+                    # job: mtlx-текстуры из Blender и фактический путь
+                    # материала в cooked-стейдже (зависит от rootprim).
+                    _cout = None
+                    for _n in _stage_children():
+                        if _n.type().name() != 'componentoutput':
+                            continue
                         try:
-                            _cgeo.parm('authortimesamples').set('auto')
-                            _cgeo.parm('topologyhandling').set('animated')
-                        except Exception:
-                            pass
-                        # Внутренности cgeo (File/usdimport, юниты, reduce,
-                        # выходы default/proxy/simproxy) и KineFX-цепь
-                        # строит нода в action build — аддон их не дублирует.
-                        # --- материалы: ИНДИВИДУАЛЬНАЯ materiallibrary
-                        # per-ветку (запрос юзера 2026-11-08: «ноду
-                        # material library можно сделать индивидуальной для
-                        # каждого компонента») + mtlx из текстур Blender
-                        # (п.32: materiallibrary на cm in1 работает; пустая
-                        # emp-заглушка без quick-material UI строк не даёт,
-                        # шейдер не создаёт — материал должен существовать и
-                        # рендериться сразу). Либа ветки = `b2h_mat_<label>`,
-                        # справа от cgeo; удаление ветки уносит её материалы.
-                        _specs = _char_tex.get(_label) or []
-                        if not _specs:
-                            _specs = [{'name': _mat, 'files': {}}]
-                        # adoption: ищем общую библиотеку среди ВСЕХ
-                        # материалов ветки; приоритет — та, что потребляется
-                        # существующим cm (сигнал ручного дерева юзера).
-                        # Слоты персонажей часто содержат легаси-материалы
-                        # (woman06_mat и т.п.) — правило «по первому» махалось.
-                        _adopt_lib = None
-                        for _sp in _specs:
-                            _cand = b2h_export.find_stage_lib(
-                                _stage, _sp['name'])
-                            if _cand is None:
-                                continue
-                            if b2h_export.find_cm_for_lib(
-                                    _stage, _cand) is not None:
-                                _adopt_lib = _cand
+                            if _n.parm('rootprim').eval() == '/characters':
+                                _cout = _n
                                 break
-                            if _adopt_lib is None:
-                                _adopt_lib = _cand
-                        if _adopt_lib is not None:
-                            _lib = _adopt_lib
-                            # в чужую либу кладём ТОЛЬКО её материал;
-                            # легаси-материалы ветки пропускаем с логом
-                            _kept = [_sp for _sp in _specs
-                                     if _sp['name'] == _adopt_lib.name()]
-                            for _sp in _specs:
-                                if _sp['name'] != _adopt_lib.name():
-                                    _log_lines.append(
-                                        'branch %s: материал %s не в '
-                                        'дереве — пропущен'
-                                        % (_label, _sp['name']))
-                            _specs = _kept or _specs
-                        else:
-                            # Схема A: ОДНА общая библиотека на все ветки
-                            # (канон PDF: в «барабане» одна materiallibrary,
-                            # 7 нод на 3 персонажа вместо паутины). Схема B:
-                            # своя библиотека на ветку (у книги свой материал).
-                            _lib_name = ('b2h_mat_shared' if _shared_mat
-                                         else 'b2h_mat_' + _label)
-                            _lib = None
-                            for _n in _stage_children():
-                                if (_n.type().name() == 'materiallibrary'
-                                        and _n.name() == _lib_name):
-                                    _lib = _n
-                                    break
-                            if _lib is None:
-                                _lib = _stage.createNode('materiallibrary',
-                                                         _lib_name)
-                                try:
-                                    _lib.parm('matpathprefix').set(
-                                        '/ASSET/mtl/')
-                                except Exception:
-                                    pass
-                        _in_names = {'diffuseColor': 'base_color',
-                                     'metallic': 'metalness',
-                                     'roughness': 'specular_roughness',
-                                     'normal': 'normal'}
-                        for _spec in _specs:
-                            _mn = _spec['name']
-                            # ре-экспорт: пересоздаём ТОЛЬКО ноды этого
-                            # материала (шейдер + карты + normalmap +
-                            # автопревью — всё в неймспейсе '<mn>[_...]'),
-                            # чужие материалы не трогаем (анти-«каша»).
-                            # adoption: ПОВЕРХНОСТЬ чужого материала
-                            # сохраняем (ручные твики юзера), освежаем
-                            # только текстурные ноды <mn>_<slot>
-                            _sf = None
-                            if _adopt_lib is not None:
+                        except Exception:
+                            continue
+                    _cgv = None
+                    if _cout is not None:
+                        _hop = _cout.input(0)
+                        for _ in range(3):
+                            if _hop is None:
+                                break
+                            if (_hop.type().name()
+                                    == 'componentgeometryvariants'):
+                                _cgv = _hop
+                                break
+                            _hop = _hop.input(0)
+
+                    _in_names = {'diffuseColor': 'base_color',
+                                 'metallic': 'metalness',
+                                 'roughness': 'specular_roughness',
+                                 'normal': 'normal'}
+                    _done_libs = set()
+                    for _label, _payload in _branches:
+                        _specs = (_char_tex.get(_label)
+                                  or [{'name': _label + '_mat',
+                                       'files': {}}])
+                        _lib_name = ('b2h_mat_shared' if _shared_mat
+                                     else 'b2h_mat_' + _label)
+                        _lib = _stage.node(_lib_name)
+                        if _lib is None:
+                            _lib = _stage.createNode('materiallibrary',
+                                                     _lib_name)
+                            try:
+                                _lib.parm('matpathprefix').set('/ASSET/mtl/')
+                            except Exception:
+                                pass
+                        if _lib_name not in _done_libs:
+                            _done_libs.add(_lib_name)
+                            for _spec in _specs:
+                                _mn = _spec['name']
+                                # ре-экспорт: освежаем только ноды этого
+                                # материала (шейдер + карты + normalmap)
                                 _sf = _lib.node(_mn)
-                            for _ch in list(_lib.children()):
-                                try:
-                                    _cn = _ch.name()
-                                except Exception:
-                                    continue
-                                if (_cn == _mn
-                                        or _cn.startswith(_mn + '_')) \
-                                        and _ch != _sf:
-                                    _ch.destroy()
-                            if _sf is None:
-                                _sf = _lib.createNode(
-                                    'mtlxstandard_surface', _mn)
-                            for _key, _fp in _spec['files'].items():
-                                if _key not in _in_names:
-                                    continue
-                                _tx = _lib.createNode(
-                                    'mtlximage', '%s_%s' % (_mn, _key))
-                                _tx.parm('file').set(_fp)
-                                if _key == 'diffuseColor':
-                                    pass  # color3 — базовый цвет
-                                elif _key == 'normal':
-                                    # классическая цепочка: image(vector3) →
-                                    # mtlxnormalmap → surface.normal
-                                    # (баг юзера 2026-11-08: color3 читал
-                                    # нормаль как цвет; ND_normalmap_float
-                                    # ждёт vector3 на входе 'in')
+                                for _ch in list(_lib.children()):
                                     try:
-                                        _tx.parm('signature').set('vector3')
+                                        _cn = _ch.name()
                                     except Exception:
-                                        pass
-                                    _nm2 = _lib.createNode(
-                                        'mtlxnormalmap',
-                                        '%s_%smap' % (_mn, _key))
+                                        continue
+                                    if ((_cn == _mn
+                                         or _cn.startswith(_mn + '_'))
+                                            and _ch != _sf):
+                                        _ch.destroy()
+                                if _sf is None:
+                                    _sf = _lib.createNode(
+                                        'mtlxstandard_surface', _mn)
+                                for _key, _fp in _spec['files'].items():
+                                    if _key not in _in_names:
+                                        continue
+                                    _tx = _lib.createNode(
+                                        'mtlximage', '%s_%s' % (_mn, _key))
+                                    _tx.parm('file').set(_fp)
+                                    if _key == 'normal':
+                                        try:
+                                            _tx.parm('signature').set(
+                                                'vector3')
+                                        except Exception:
+                                            pass
+                                        _nm2 = _lib.createNode(
+                                            'mtlxnormalmap',
+                                            '%s_%smap' % (_mn, _key))
+                                        try:
+                                            _nm2.setInput(
+                                                _nm2.inputIndex('in'), _tx)
+                                            _sf.setInput(
+                                                _sf.inputIndex(
+                                                    _in_names[_key]), _nm2)
+                                        except Exception:
+                                            pass
+                                        continue
+                                    if _key != 'diffuseColor':
+                                        try:
+                                            _tx.parm('signature').set('float')
+                                        except Exception:
+                                            pass
                                     try:
-                                        _nm2.setInput(
-                                            _nm2.inputIndex('in'), _tx)
                                         _sf.setInput(
-                                            _sf.inputIndex(
-                                                _in_names[_key]), _nm2)
+                                            _sf.inputIndex(_in_names[_key]),
+                                            _tx)
                                     except Exception:
                                         pass
-                                    continue
-                                else:
-                                    # metallic/roughness — float-карты
+                                if not _spec['files']:
                                     try:
-                                        _tx.parm('signature').set('float')
+                                        _sf.parmTuple('base_color').set(
+                                            (0.5, 0.5, 0.5))
                                     except Exception:
                                         pass
-                                try:
-                                    _sf.setInput(
-                                        _sf.inputIndex(_in_names[_key]), _tx)
-                                except Exception:
-                                    pass
-                            if not _spec['files']:
-                                # нет текстур — видимый серый, строки для
-                                # правки в Material editor появляются сразу
-                                try:
-                                    _sf.parmTuple('base_color').set(
-                                        (0.5, 0.5, 0.5))
-                                except Exception:
-                                    pass
-                        if _adopt_lib is None:
-                            # ручная раскладка чужой либы неприкосновенна
                             try:
                                 _lib.layoutChildren()
                             except Exception:
                                 pass
-
-                        # adoption: материал уже под общей cm (руками юзера)
-                        # — чужую структуру не трогаем
-                        _adopt_cm = (b2h_export.find_cm_for_lib(_stage, _lib)
-                                     if _adopt_lib is not None else None)
-
-                        # Схема A (общий материал): cm ещё не трогаем —
-                        # ветка копит (cgeo, lib, bind_mat) в _branch_mats,
-                        # один cm строится ПОСЛЕ цикла (канон PDF стр.9).
-                        if _shared_mat and _adopt_cm is None:
-                            _branch_mats.append((_label, _cgeo, _lib,
-                                                 _specs[0]['name']))
-                            _log_lines.append('branch %s: cgeo=%s payload=%s '
-                                              '(shared-mat, cm после цикла)'
-                                              % (_label, _cgeo.path(), _payload))
-                            continue
-
-                        if _adopt_cm is not None:
-                            _log_lines.append(
-                                'branch %s: adopted cm=%s lib=%s (общий '
-                                'материал — cm не создаём)'
-                                % (_label, _adopt_cm.name(), _lib.name()))
-                            _log_lines.append('branch %s: cgeo=%s payload=%s'
-                                              % (_label, _cgeo.path(),
-                                                 _payload))
-                            continue
-
-                        # --- componentmaterial: geo in0, materials in1 ---
-                        # путь материала в композе НЕ фиксирован: cm
-                        # ре-руutит /materials библиотеки под rootprim, и
-                        # фактическое место (/ASSET/materials или
-                        # /ASSET/mtl) зависит от containerpath — биндинг на
-                        # несуществующий прим = «нет текстур». Поэтому ниже
-                        # matspecpath1 РЕЗОЛВИТСЯ по факту из cooked-стейга.
-                        _bind_mat = _specs[0]['name']
-                        _cm = None
-                        for _n in _stage_children():
-                            if _n.type().name() != 'componentmaterial':
-                                continue
-                            if _n.name() == _label + '_cm':
-                                _cm = _n
-                                break
-                        if _cm is None:
-                            _cm = _stage.createNode('componentmaterial',
-                                                    _label + '_cm')
-                        try:
-                            # стартовая гипотеза пути; резолв ниже поправит
-                            _cm.parm('matspecpath1').set(
-                                '/ASSET/materials/%s' % _bind_mat)
-                        except Exception:
-                            pass
-                        if not _cm.inputs():
+                        # фактический путь материала в cooked-стейдже
+                        _cm = _stage.node('characters_cm' if _shared_mat
+                                          else _label + '_cm')
+                        if _cm is not None:
                             try:
-                                _cm.parm('variantset').set('mtl')
-                                _cm.parm('nummaterials').set(1)
-                                _cm.parm('primpattern1').set('/ASSET/geo')
-                                _cm.parm('matspecpath1').set(
-                                    '/ASSET/materials/%s' % _bind_mat)
-                            except Exception:
-                                pass
-                        # проводку держим здоровой на каждый экспорт
-                        _cm.setInput(0, _cgeo)
-                        _cm.setInput(1, _lib)
-                        # --- резолв РЕАЛЬНОГО пути материала из композа ---
-                        # кукуем cm и ищем Material-прим по имени: биндинг
-                        # на несуществующий прим = «нет текстур»
-                        try:
-                            _cm.cook(force=True)
-                            _mst = _cm.stage()
-                            _real = None
-                            for _p in _mst.Traverse():
-                                if (_p.GetTypeName() == 'Material'
-                                        and _p.GetName() == _bind_mat):
-                                    _real = str(_p.GetPath())
-                                    break
-                            if (_real
-                                    and _cm.parm('matspecpath1').eval()
-                                    != _real):
-                                _cm.parm('matspecpath1').set(_real)
                                 _cm.cook(force=True)
-                                _log_lines.append('mat path resolved: %s'
-                                                  % _real)
-                        except Exception:
-                            pass
-                        _cms.append(_cm)
-                        _log_lines.append('branch %s: cgeo=%s payload=%s'
-                                          % (_label, _cgeo.path(), _payload))
-
-                    # ------------------------------------------------------------------
-                    # СБОРКА КАНОННОЙ ЦЕПИ (PDF Solaris Market, Part Two).
-                    # Схема A (общий материал, дефолт XPORT):
-                    #     cgeo×N → cgv → cm(1) → cout
-                    #   cgv получает CGEO-выходы (не cm!) — стр.9 PDF:
-                    #   «Add a Component Geometry Variants node after the
-                    #   lid node». variantcount НЕ выставляем: нода сама
-                    #   считает варианты по числу входов (проверено в
-                    #   hython 21.0.792: count=1 молча отсекал варианты).
-                    # Схема B (свой материал на вариант, стр.12 PDF):
-                    #     cgeo → cm(свой) → cgv → cout
-                    # Общее: cgv/ cout — НАШИ ноды (скоупинг), позиции
-                    # выставляются НА КАЖДЫЙ экспорт (adoption их не трогает),
-                    # биндинг ставится на СКОУП /characters/geo абсолютным
-                    # путём материала из cooked-стейджа — относительный
-                    # путь молча даёт пустой material:binding.
-                    # ------------------------------------------------------------------
-                    _source_heads = []   # что подаём в cgv (cgeo или cm)
-                    _shared_lib = None   # библиотека для схемы A
-
-                    if _shared_mat and _branch_mats:
-                        # --- схема A: один cm на всё ---
-                        _shared_lib = _branch_mats[0][2]
-                        _bind_mat = _branch_mats[0][3]
-                        _cm = None
-                        for _n in _stage_children():
-                            if (_n.type().name() == 'componentmaterial'
-                                    and _n.name() == 'characters_cm'):
-                                _cm = _n
-                                break
-                        if _cm is None:
-                            _cm = _stage.createNode('componentmaterial',
-                                                    'characters_cm')
-                        # позиции — на КАЖДЫЙ экспорт
-                        try:
-                            _cm.parm('variantset').set('mtl')
-                            _cm.parm('nummaterials').set(
-                                len(set(b[3] for b in _branch_mats)))
-                        except Exception:
-                            pass
-                        _source_heads = [b[1] for b in _branch_mats]
-                        _cms = [_cm]
-                        _log_lines.append('scheme A: %d cgeo -> cgv -> %s'
-                                          % (len(_source_heads), _cm.path()))
-                    elif _cms:
-                        # --- схема B: в cgv идут cm-выходы (стр.12 PDF) ---
-                        _source_heads = list(_cms)
-                        _log_lines.append('scheme B: %d cm -> cgv'
-                                          % len(_source_heads))
-
-                    if _cms:
-                        # --- cgv: участвует в ОБЕИХ схемах ---
-                        _cgv = _our_cgv
-                        if _cgv is None:
-                            _cgv = _stage.createNode(
-                                'componentgeometryvariants',
-                                'componentgeometryvariants1')
-                        # якорь — на живую ноду сразу (первый проход: cgv
-                        # только что создан, выше сохранять было некуда)
-                        try:
-                            _cgv.setUserData('b2h_anchor',
-                                             '%r,%r' % (_base_x, _top_y))
-                        except Exception:
-                            pass
-                        try:
-                            _cgv.parm('variantset').set('geo')
-                            _cgv.parm('variantsource').set(0)
-                            _cgv.parm('variantnamesrc').set(0)
-                        except Exception:
-                            pass
-                        # входы — пересобираем на каждый экспорт, чтобы
-                        # повторный запуск не оставлял мёртвых веток
-                        try:
-                            for _i in range(len(_cgv.inputs())):
-                                _cgv.setInput(_i, None)
-                        except Exception:
-                            pass
-                        _n_in = 0
-                        for _head in _source_heads:
-                            try:
-                                _cgv.setInput(_n_in, _head)
-                                _n_in += 1
-                            except Exception:
-                                pass
-                        _log_lines.append('cgv: %d inputs (%s)'
-                                          % (_n_in, _cgv.path()))
-
-                        # имя первого варианта пригодится ниже: активный
-                        # вариант выставляется на cout ПОСЛЕ его создания
-                        _first_var = None
-                        for _h in _source_heads:
-                            try:
-                                _gv = _h.parm('geovariantname')
-                                _first_var = (_gv.eval() if _gv
-                                              else _h.name())
-                            except Exception:
-                                _first_var = None
-                            if _first_var:
-                                break
-
-                        # --- componentoutput ---
-                        _cout = None
-                        for _n in _stage_children():
-                            if _n.type().name() != 'componentoutput':
-                                continue
-                            try:
-                                if _n.parm('rootprim').eval() == '/characters':
-                                    _cout = _n
-                                    break
-                            except Exception:
-                                continue
-                        if _cout is None:
-                            _cout = _stage.createNode('componentoutput',
-                                                      'characters')
-                            # пармы — до makedirs (hip может быть в
-                            # защищённой папке — см. §2.1 фикс №4/гочи)
-                            _usd_dir = os.path.join(_hip_dir, 'usd',
-                                                    'assets', 'characters')
-                            _usd_path = os.path.join(_usd_dir,
-                                                     'characters.usd')
-                            try:
-                                _cout.parm('rootprim').set('/characters')
-                                _cout.parm('kind').set('component')
-                                _cout.parm('setassetname').set(1)
-                                _cout.parm('assetname').set('characters')
-                                _cout.parm('setassetidentifier').set(1)
-                                _cout.parm('assetidentifier').set(_usd_path)
-                                _cout.parm('lopoutput').set(_usd_path)
-                                _cout.parm('savestyle').set(
-                                    'flattenimplicitlayers')
-                                _cout.parm('localize').set(1)
-                                _cout.parm('variantlayers').set(0)
-                                _cout.parm('mode').set(0)
-                                _cout.setDisplayFlag(True)
-                            except Exception:
-                                pass
-                            try:
-                                os.makedirs(_usd_dir, exist_ok=True)
-                            except Exception as _e:
-                                _log_lines.append(
-                                    'WARN: не могу создать %s (%s) — hip в '
-                                    'защищённой папке? сохраните hip в '
-                                    'рабочее место' % (_usd_dir, _e))
-                        # позиция — на КАЖДЫЙ экспорт, РЯДОМ с cgv, не в
-                        # той же точке (баг «output и variants в одной
-                        # точке»: раньше обе ноды писались в один (x,y))
-
-                        # --- биндинг материала: канон = скоуп /ASSET/geo
-                        # АБСОЛЮТНЫМ путём материала (проверено hython:
-                        # относительный '/materials/x' даёт пустой
-                        # material:binding; полный '/ASSET/materials/x'
-                        # биндится на скоуп). Путь резолвим из cooked-стейджа
-                        # cm — финальное место зависит от rootprim/cout.
-                        # ВАЖНО: cm кукается ДО подключения cout — иначе
-                        # мatspecpath резолвится в другой системе координат
-                        # (/characters вместо /ASSET) и биндинг не встаёт.
-                        if _shared_mat and _cms:
-                            try:
-                                _cm0 = _cms[0]
-                                _cm0.setInput(0, _cgv)
-                                _cm0.setInput(1, _shared_lib)
-                                _cm0.cook(force=True)
                                 _real = None
-                                for _p in _cm0.stage().Traverse():
+                                for _p in _cm.stage().Traverse():
                                     if (_p.GetTypeName() == 'Material'
-                                            and _p.GetName() == _bind_mat):
+                                            and _p.GetName()
+                                            == _specs[0]['name']):
                                         _real = str(_p.GetPath())
                                         break
                                 if _real:
-                                    _cm0.parm('nummaterials').set(1)
-                                    _cm0.parm('primpattern1').set('/ASSET/geo')
-                                    _cm0.parm('matspecpath1').set(_real)
-                                    _cm0.cook(force=True)
+                                    _cm.parm('nummaterials').set(1)
+                                    _cm.parm('primpattern1').set('/ASSET/geo')
+                                    _cm.parm('matspecpath1').set(_real)
+                                    _cm.cook(force=True)
                                     _log_lines.append(
                                         'bind: /ASSET/geo -> %s' % _real)
                             except Exception as _e:
                                 _log_lines.append('bind FAILED: %s' % _e)
 
-                        # --- подключение cout: по СХЕМЕ ---------------
-                        # A: cgeo -> cgv -> cm -> cout  (материал в цепи!)
-                        # B: cgeo -> cm  -> cgv -> cout
-                        # Подключаем ПОСЛЕ биндинга: cm уже скукан с
-                        # абсолютным matspecpath, cout наследует готовый
-                        # стейдж (проверено hython: stage()==file).
-                        try:
-                            _head = (_cms[0] if _shared_mat else _cgv)
-                            _cout.setInput(0, _head)
-                            _log_lines.append('cout<-%s (scheme %s)'
-                                              % (_head.name(),
-                                                 'A' if _shared_mat else 'B'))
-                        except Exception:
-                            pass
-
-                        # --- активный вариант (PDF стр.9 «Set Default
-                        # Variants»). Без этого вариант-сет объявлен, но
-                        # стейдж открывается с ПОСЛЕДНИМ вариантом.
-                        # ГОЧА (проверено в Houdini 21.0.792): выбор живёт
-                        # на COMPONENTOUTPUT — setdefaultvariants(1) +
-                        # variantdefaultgeo='<имя>'. Пармы cgv
-                        # (setcurrentselection / variantname1) селекшн НЕ
-                        # меняют: variantname1 — имя варианта, не выбор.
-                        if _first_var:
+                    # активный вариант: без него стейдж открывается с
+                    # последним вариантом (выбор живёт на componentoutput)
+                    _first_var = None
+                    if _cgv is not None:
+                        for _i in _cgv.inputs():
+                            if _i is None:
+                                continue
+                            _head = _i
+                            if _head.type().name() == 'componentmaterial':
+                                _head = _head.input(0)
+                            if _head is None:
+                                continue
                             try:
-                                _cout.parm('setdefaultvariants').set(1)
-                                _cout.parm('variantdefaultgeo').set(
-                                    _first_var)
-                                _log_lines.append('cout default variant: %s'
-                                                  % _first_var)
-                            except Exception as _e:
-                                _log_lines.append(
-                                    'default variant FAILED: %s' % _e)
-                        _cout_for_lights = _cout
-
-                        # ==================================================
-                        # ЕДИНАЯ РАСКЛАДКА ДЕРЕВА — ВЕРТИКАЛЬНАЯ ЛОГИКА
-                        # (эталон — скрин юзера 10.12: цепь строго сверху
-                        # вниз по центру, ряд cgeo сверху, lib справа от
-                        # цепи, провода сходятся симметрично). До этого
-                        # позиции ставились точечно при создании ноды и
-                        # накладывались при ре-экспорте.
-                        #
-                        #   y=top      cgeo_01  cgeo_02  cgeo_03
-                        #   y=top-2.5        cgv        [lib]
-                        #   y=top-5.0             cm
-                        #   y=top-7.5            cout
-                        #   y=top-10.0        exporter
-                        # Все ноды НАШЕГО графа переставляются на КАЖДЫЙ
-                        # экспорт — ни одна не остаётся на старом месте.
+                                _gv = _head.parm('geovariantname')
+                                _first_var = (_gv.eval() if _gv
+                                              else _head.name())
+                            except Exception:
+                                _first_var = None
+                            if _first_var:
+                                break
+                    if _cout is not None and _first_var:
                         try:
-                            # 1) cgeo: ряд слева-направо в порядке веток
-                            #    (_01 слева — средний строго над cgv,
-                            #    провода не перекрещиваются)
-                            for _i, _bm in enumerate(_branch_mats):
-                                _bm[1].setPosition(
-                                    (_base_x + _i * _COL_DX, _top_y))
-                            # 2) библиотека материалов — справа от цепи,
-                            #    на строке cgv (связь с cm — диагональю)
-                            if _shared_lib is not None:
-                                _shared_lib.setPosition(
-                                    (_cx + _COL_DX * 1.3,
-                                     _top_y - _ROW_DY))
-                            elif _branch_mats:
-                                for _i, _bm in enumerate(_branch_mats):
-                                    _bm[2].setPosition(
-                                        (_cx + _COL_DX * 1.3,
-                                         _top_y - _ROW_DY
-                                         - _i * 1.2))
-                            # 3) cgv и cm: схема A — cgv сверху, cm под ним
-                            #    (вертикальный ствол); схема B — cm в ряд
-                            #    под cgeo, cgv ниже ряда
-                            if _shared_mat:
-                                _cgv.setPosition(
-                                    (_cx, _top_y - _ROW_DY))
-                                for _cmn in _cms:
-                                    _cmn.setPosition(
-                                        (_cx, _top_y - _ROW_DY * 2))
-                            else:
-                                for _ci, _cmn in enumerate(_cms):
-                                    _cmn.setPosition(
-                                        (_base_x + _ci * _COL_DX,
-                                         _top_y - _ROW_DY))
-                                _cgv.setPosition(
-                                    (_cx, _top_y - _ROW_DY * 2))
-                            # 4) cout — ниже ствола (exporter допишет себя
-                            #    ещё ниже в блоке автоподключения)
-                            _cout.setPosition(
-                                (_cx, _top_y - _ROW_DY * 3))
-                            _log_lines.append(
-                                'layout: vertical tree, cx=%.1f'
-                                % _cx)
+                            _cout.parm('setdefaultvariants').set(1)
+                            _cout.parm('variantdefaultgeo').set(_first_var)
+                            _log_lines.append('cout default variant: %s'
+                                              % _first_var)
                         except Exception as _e:
-                            _log_lines.append('layout FAILED: %s' % _e)
-                    else:
-                        _cout_for_lights = None
+                            _log_lines.append(
+                                'default variant FAILED: %s' % _e)
+                    _cout_for_lights = _cout
 
                     # drop addon-owned sopimports whose SOP is gone
                     # (stale imports of legacy scenes)
