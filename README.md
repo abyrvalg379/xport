@@ -28,8 +28,9 @@ characters.
 
 ## Status
 
-v0.9.7 — H2B USD with incremental `geo.usdc`, animated glTF characters, node-side
-`build` / `playback` job actions. Release archives live in GitHub Releases.
+v0.9.8 — animated glTF characters (armature + skin + action), H2B USD with
+incremental `geo.usdc`, node-side `build` / `playback` job actions. Release
+archives live in GitHub Releases.
 
 ## License
 

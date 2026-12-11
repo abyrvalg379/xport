@@ -1,7 +1,7 @@
 bl_info = {
     "name": "XPORT",
     "author": "Narodnaya versiya",
-    "version": (0, 9, 7),
+    "version": (0, 9, 8),
     "blender": (4, 2, 0),
     "category": "Import-Export",
     "description": "Blender-Houdini bridge. B2H: live rig export (rest pose / animated), meshes, curves, empties, cameras, lights; H2B: round-trip meshes with materials/textures, lights, cameras; standalone USD assets. Neutral internal naming (b2h_/h2b_/bridge_) - brand lives in brand.py only.",

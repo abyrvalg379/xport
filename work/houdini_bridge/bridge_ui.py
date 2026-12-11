@@ -29,7 +29,7 @@ from . import brand
 # версия в заголовке панели — ДОЛЖНА совпадать с bl_info["version"]
 # (0.6.1-фикс: раньше тут висело "0.7.0" — панель врала относительно мануала;
 # 0.7.0 по роадмапу — будущий релиз H21)
-_VERSION = "0.9.7"
+_VERSION = "0.9.8"
 
 
 class BRIDGE_OT_connection_label(bpy.types.Operator):

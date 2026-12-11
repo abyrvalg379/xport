@@ -6,7 +6,6 @@ __pycache__/
 
 # dev-скрипты и одноразовые пробы (локальная кухня)
 work/*.py
-!work/build_release_v097.py
 work/patch_*.py
 work/backup_*.py
 work/_bakefix2_expand_tmp/
@@ -57,3 +56,7 @@ work/validator_portable
 work/test.blend1
 work/*.bak-*
 work/docs/legacy_Manual_RU.*
+work/build_release_v*.py
+work/*_Lop_DialogScript
+work/docs/*-fork_Manual_RU.*
+work/docs/DEV_MANUAL_RU.md
