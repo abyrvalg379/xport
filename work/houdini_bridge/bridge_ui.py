@@ -457,8 +457,6 @@ def _draw_preferences(layout, bl):
     row = box.row(align=True)
     row.prop(bl, "set_frame_range", toggle=True)
     row.prop(bl, "export_materials", toggle=True)
-    row = box.row(align=True)
-    row.prop(bl, "use_job_build", toggle=True)
     box.operator("bridge.install",
                  text="Install Houdini bridge", icon='LINKED')
 

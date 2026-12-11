@@ -115,12 +115,6 @@ class BridgeProps(bpy.types.PropertyGroup):
         default=True,
     )
 
-    use_job_build: bpy.props.BoolProperty(
-        name="Build graph in HDA (job)",
-        description="Собрать каркас /stage (cgeo/cgv/componentoutput) в ноде h2b::exporter::2.0 по job-протоколу вместо аддона. При ошибке — откат на старую сборку",
-        default=True,
-    )
-
     export_context: bpy.props.EnumProperty(
         name="Export context",
         description="Where to place the imported objects in Houdini",
