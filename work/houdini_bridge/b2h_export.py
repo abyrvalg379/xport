@@ -3518,8 +3518,32 @@ def collect_material_specs(meshes):
     в mtlx уходит ШАБЛОН с <UDIM>-токеном (Karma/mtlximage резолвит тайлы
     сам); валидация — по наличию тайлов через glob, т.к. простой
     os.path.exists по пути с <UDIM> всегда False и текстура молча
-    выпадала (серый материал)."""
+    выпадала (серый материал).
+    Separate Color (12.12.2026): roughness/metallic могут идти
+    TEX_IMAGE -> SEPARATE_COLOR -> BSDF — карта берётся из исходной
+    TEX_IMAGE (mtlximage читает файл целиком)."""
     import glob as _glob
+
+    def _image_file(_img):
+        """Путь карты с UDIM-нормализацией; None, если файла/тайлов нет."""
+        try:
+            fp = bpy.path.abspath(_img.filepath)
+        except Exception:
+            return None
+        fp = fp.replace('\\', '/')
+        if '<UDIM>' not in fp and getattr(_img, 'source', '') == 'TILED':
+            try:
+                _t0 = _img.tiles[0].number
+            except Exception:
+                _t0 = 1001
+            fp = re.sub(r'\.%d(?=\.[^.]+$)' % _t0, '.<UDIM>', fp)
+        if '<UDIM>' in fp:
+            if not _glob.glob(fp.replace('<UDIM>', '*')):
+                return None
+        elif not fp or not os.path.exists(fp):
+            return None
+        return fp
+
     out = []
     seen = set()
     for ob in meshes:
@@ -3529,33 +3553,28 @@ def collect_material_specs(meshes):
             seen.add(m.name)
             files = {}
             if m.use_nodes:
-                for link in m.node_tree.links:
-                    if (link.from_node.type != 'TEX_IMAGE'
-                            or not link.from_node.image):
-                        continue
-                    _img = link.from_node.image
-                    try:
-                        fp = bpy.path.abspath(_img.filepath)
-                    except Exception:
-                        continue
-                    fp = fp.replace('\\', '/')
-                    # UDIM: <UDIM> в пути — либо TILED-источник с путём
-                    # на первый тайл (1001) → приводим к шаблону
-                    if '<UDIM>' not in fp \
-                            and getattr(_img, 'source', '') == 'TILED':
-                        try:
-                            _t0 = _img.tiles[0].number
-                        except Exception:
-                            _t0 = 1001
-                        fp = re.sub(r'\.%d(?=\.[^.]+$)' % _t0,
-                                    '.<UDIM>', fp)
-                    if '<UDIM>' in fp:
-                        if not _glob.glob(fp.replace('<UDIM>', '*')):
-                            continue
-                    elif not fp or not os.path.exists(fp):
-                        continue
+                links = list(m.node_tree.links)
+                sep_src = {}
+                for link in links:
+                    if (link.from_node.type == 'TEX_IMAGE'
+                            and link.from_node.image
+                            and link.to_node.type in ('SEPARATE_COLOR',
+                                                      'SEPRGB')):
+                        sep_src[link.to_node.name] = link.from_node.image
+                for link in links:
                     to = link.to_node
                     sock = link.to_socket.name
+                    if link.from_node.type == 'TEX_IMAGE':
+                        img = link.from_node.image
+                    elif link.from_node.type in ('SEPARATE_COLOR', 'SEPRGB'):
+                        img = sep_src.get(link.from_node.name)
+                    else:
+                        continue
+                    if not img:
+                        continue
+                    fp = _image_file(img)
+                    if not fp:
+                        continue
                     if (to.type == 'BSDF_PRINCIPLED'
                             and sock == 'Base Color'):
                         files.setdefault('diffuseColor', fp)
