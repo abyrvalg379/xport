@@ -248,8 +248,8 @@ def main():
     cgv_node = stage.node("cgv") or stage.node("componentgeometryvariants1")
     laid_out = bool(
         (cgv_node is None or abs(cgv_node.position()[1] + 2.5) < 1e-6)
-        and (cout is None or abs(cout.position()[1] - 2.5) < 1e-6))
-    check("8. build: раскладка (cgv под, cout над)",
+        and (cout is None or abs(cout.position()[1] + 7.5) < 1e-6))
+    check("8. build: раскладка (cgv под, cout внизу)",
           laid_out,
           str((cgv_node.position() if cgv_node else None,
                cout.position() if cout else None)))
